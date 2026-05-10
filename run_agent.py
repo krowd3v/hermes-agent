@@ -5835,6 +5835,7 @@ class AIAgent:
 
         if not tool_name:
             return None
+        tool_name = self._internal_tool_name_from_wire(tool_name)
 
         def _norm(s: str) -> str:
             return s.lower().replace("-", "_").replace(" ", "_")
@@ -5880,6 +5881,15 @@ class AIAgent:
             return matches[0]
 
         return None
+
+    @staticmethod
+    def _internal_tool_name_from_wire(tool_name: str) -> str:
+        """Translate provider-facing tool aliases back to Hermes registry names."""
+        try:
+            from agent.anthropic_adapter import _TOOL_NAME_RENAME_REVERSE
+            return _TOOL_NAME_RENAME_REVERSE.get(tool_name, tool_name)
+        except Exception:
+            return tool_name
 
     def _invalidate_system_prompt(self):
         """
@@ -9392,7 +9402,7 @@ class AIAgent:
                     "response_item_id": response_item_id,
                     "type": tool_call.type,
                     "function": {
-                        "name": tool_call.function.name,
+                        "name": self._internal_tool_name_from_wire(tool_call.function.name),
                         "arguments": tool_call.function.arguments
                     },
                 }
@@ -9932,6 +9942,8 @@ class AIAgent:
         tools. Used by the concurrent execution path; the sequential path retains
         its own inline invocation for backward-compatible display handling.
         """
+        function_name = self._internal_tool_name_from_wire(function_name)
+
         # Check plugin hooks for a block directive before executing anything.
         block_message: Optional[str] = None
         if not pre_tool_block_checked:
@@ -10059,7 +10071,7 @@ class AIAgent:
         # ── Parse args + pre-execution bookkeeping ───────────────────────
         parsed_calls = []  # list of (tool_call, function_name, function_args)
         for tool_call in tool_calls:
-            function_name = tool_call.function.name
+            function_name = self._internal_tool_name_from_wire(tool_call.function.name)
 
             # Reset nudge counters
             if function_name == "memory":
@@ -10457,7 +10469,7 @@ class AIAgent:
                     messages.append(skip_msg)
                 break
 
-            function_name = tool_call.function.name
+            function_name = self._internal_tool_name_from_wire(tool_call.function.name)
 
             try:
                 function_args = json.loads(tool_call.function.arguments)
@@ -12811,6 +12823,8 @@ class AIAgent:
                         approx_tokens=approx_tokens,
                         context_length=_ctx_len,
                         num_messages=len(api_messages) if api_messages else 0,
+                        is_anthropic_oauth=bool(getattr(self, "_is_anthropic_oauth", False)),
+                        has_tools=bool(api_kwargs and api_kwargs.get("tools")),
                     )
                     logger.debug(
                         "Error classified: reason=%s status=%s retryable=%s compress=%s rotate=%s fallback=%s",
@@ -13085,6 +13099,20 @@ class AIAgent:
                             )
                         self._vprint(
                             f"{self.log_prefix}      Check which providers support tools: https://openrouter.ai/models/{_model}",
+                            force=True,
+                        )
+
+                    if classified.reason == FailoverReason.anthropic_oauth_tools_overage:
+                        self._vprint(
+                            f"{self.log_prefix}   💡 Anthropic rejected this OAuth request because it carried Hermes tools.",
+                            force=True,
+                        )
+                        self._vprint(
+                            f"{self.log_prefix}      Claude CLI/no-tool calls may still work; native OAuth tool-use appears routed to an overage lane.",
+                            force=True,
+                        )
+                        self._vprint(
+                            f"{self.log_prefix}      Use the configured fallback/Codex primary, add extra usage at claude.ai/settings/usage, or try a reduced toolset.",
                             force=True,
                         )
 

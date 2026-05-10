@@ -514,6 +514,11 @@ class TestNormalizeModelName:
         assert normalize_model_name("anthropic/claude-sonnet-4.5") == "claude-sonnet-4-5"
         assert normalize_model_name("claude-opus-4.6") == "claude-opus-4-6"
 
+    def test_strips_local_1m_suffix(self):
+        """Hermes :1m is a local routing suffix, not part of Anthropic's model ID."""
+        assert normalize_model_name("claude-opus-4.7:1m") == "claude-opus-4-7"
+        assert normalize_model_name("anthropic/claude-sonnet-4.6:1m") == "claude-sonnet-4-6"
+
     def test_already_hyphenated_unchanged(self):
         """Names already in Anthropic format should pass through."""
         assert normalize_model_name("claude-opus-4-6") == "claude-opus-4-6"
@@ -1018,6 +1023,21 @@ class TestBuildAnthropicKwargs:
         assert "fast-mode-2026-02-01" in betas
         assert "oauth-2025-04-20" in betas
         assert "context-1m-2025-08-07" not in betas
+
+    def test_explicit_1m_suffix_adds_beta_and_strips_model_suffix(self):
+        kwargs = build_anthropic_kwargs(
+            model="claude-opus-4.7:1m",
+            messages=[{"role": "user", "content": "Hi"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config=None,
+            is_oauth=True,
+        )
+        assert kwargs["model"] == "claude-opus-4-7"
+        betas = kwargs["extra_headers"]["anthropic-beta"]
+        assert "context-1m-2025-08-07" in betas
+        assert "oauth-2025-04-20" in betas
+        assert "claude-code-20250219" in betas
 
     def test_fast_mode_oauth_drop_context_1m_beta_strips_only_1m(self):
         """drop_context_1m_beta=True strips context-1m from fast-mode

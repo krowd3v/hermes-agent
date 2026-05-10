@@ -3338,6 +3338,22 @@ def validate_requested_model(
     if normalized == "anthropic":
         anthropic_models = _fetch_anthropic_models()
         if anthropic_models is not None:
+            # Hermes supports local Anthropic mode suffixes such as ``:1m``.
+            # They are intentionally *not* Anthropic API model IDs: the
+            # Anthropic adapter strips the suffix before sending the request
+            # and uses it to opt into long-context beta headers/context caps.
+            # Do not let fuzzy model validation auto-correct
+            # ``claude-opus-4-7:1m`` back to ``claude-opus-4-7``; that silently
+            # drops the user's selected operating mode.
+            if requested_for_lookup.lower().endswith(":1m"):
+                base_requested = requested_for_lookup[:-3]
+                if base_requested in set(anthropic_models):
+                    return {
+                        "accepted": True,
+                        "persist": True,
+                        "recognized": True,
+                        "message": None,
+                    }
             if requested_for_lookup in set(anthropic_models):
                 return {
                     "accepted": True,

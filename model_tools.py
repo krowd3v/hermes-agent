@@ -722,6 +722,15 @@ def handle_function_call(
     Returns:
         Function result as a JSON string.
     """
+    # Anthropic OAuth wire-name compatibility: a few tools are renamed on the
+    # request to avoid Claude subscription "out of extra usage" classification.
+    # Reverse those names before schema coercion and registry dispatch.
+    try:
+        from agent.anthropic_adapter import _TOOL_NAME_RENAME_REVERSE
+        function_name = _TOOL_NAME_RENAME_REVERSE.get(function_name, function_name)
+    except Exception:
+        pass
+
     # Coerce string arguments to their schema-declared types (e.g. "42"→42)
     function_args = coerce_tool_args(function_name, function_args)
 
