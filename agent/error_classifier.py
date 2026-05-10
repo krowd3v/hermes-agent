@@ -55,6 +55,7 @@ class FailoverReason(enum.Enum):
     thinking_signature = "thinking_signature"  # Anthropic thinking block sig invalid
     long_context_tier = "long_context_tier"    # Anthropic "extra usage" tier gate
     oauth_long_context_beta_forbidden = "oauth_long_context_beta_forbidden"  # Anthropic OAuth subscription rejects 1M context beta — disable beta and retry
+    anthropic_oauth_tools_overage = "anthropic_oauth_tools_overage"  # Anthropic OAuth rejects tool-use as "extra usage" — fallback with guidance
     llama_cpp_grammar_pattern = "llama_cpp_grammar_pattern"  # llama.cpp json-schema-to-grammar rejects regex escapes in `pattern` / `format` — strip from tools and retry
 
     # Catch-all
@@ -350,6 +351,8 @@ def classify_api_error(
     approx_tokens: int = 0,
     context_length: int = 200000,
     num_messages: int = 0,
+    is_anthropic_oauth: bool = False,
+    has_tools: bool = False,
 ) -> ClassifiedError:
     """Classify an API error into a structured recovery recommendation.
 
@@ -369,6 +372,8 @@ def classify_api_error(
         model: Current model slug.
         approx_tokens: Approximate token count of the current context.
         context_length: Maximum context length for the current model.
+        is_anthropic_oauth: Whether the failed Anthropic request used OAuth/subscription auth.
+        has_tools: Whether the failed request included tool definitions.
 
     Returns:
         ClassifiedError with reason and recovery action hints.
@@ -483,6 +488,27 @@ def classify_api_error(
             FailoverReason.oauth_long_context_beta_forbidden,
             retryable=True,
             should_compress=False,
+        )
+
+    # Anthropic/Claude subscription OAuth can accept no-tool Messages calls
+    # while rejecting the same payload once the `tools` array is present,
+    # returning the misleading billing string:
+    #   "You're out of extra usage. Add more at claude.ai/settings/usage..."
+    # Treat this as a distinct non-retryable tool-lane rejection so Hermes
+    # falls back immediately and can print the right remediation.
+    if (
+        status_code == 400
+        and provider_lower == "anthropic"
+        and is_anthropic_oauth
+        and has_tools
+        and "out of extra usage" in error_msg
+        and "claude.ai/settings/usage" in error_msg
+    ):
+        return _result(
+            FailoverReason.anthropic_oauth_tools_overage,
+            retryable=False,
+            should_rotate_credential=False,
+            should_fallback=True,
         )
 
     # llama.cpp's ``json-schema-to-grammar`` converter (used by its OAI

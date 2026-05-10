@@ -2306,6 +2306,15 @@ class AIAgent:
         from agent.agent_runtime_helpers import repair_tool_call
         return repair_tool_call(self, tool_name)
 
+    @staticmethod
+    def _internal_tool_name_from_wire(tool_name: str) -> str:
+        """Translate provider-facing tool aliases back to Hermes registry names."""
+        try:
+            from agent.anthropic_adapter import _TOOL_NAME_RENAME_REVERSE
+            return _TOOL_NAME_RENAME_REVERSE.get(tool_name, tool_name)
+        except Exception:
+            return tool_name
+
     def _invalidate_system_prompt(self):
         """Forwarder — see ``agent.system_prompt.invalidate_system_prompt``."""
         from agent.system_prompt import invalidate_system_prompt

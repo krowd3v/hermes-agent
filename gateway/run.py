@@ -1282,6 +1282,11 @@ class GatewayRunner:
         # Key: session_key, Value: parsed reasoning config dict.
         self._session_reasoning_overrides: Dict[str, Dict[str, Any]] = {}
         self._kanban_notifier_profile = self._active_profile_name()
+        # Claude Code CLI bridge state. This is deliberately separate from
+        # Hermes provider/model state so subscription Sonnet stays off the
+        # Anthropic API/OAuth gateway path.
+        self._cc_sessions: Dict[str, str] = {}
+        self._cc_mode_sessions: set[str] = set()
         # Teams meeting pipeline runtime (bound later when msgraph_webhook adapter exists).
         self._teams_pipeline_runtime = None
         self._teams_pipeline_runtime_error: Optional[str] = None
@@ -6478,6 +6483,11 @@ class GatewayRunner:
             if _cmd_def_inner and _cmd_def_inner.name == "kanban":
                 return await self._handle_kanban_command(event)
 
+            # /cc is a separate local Claude Code CLI bridge and does not
+            # interact with the active Hermes agent loop.
+            if _cmd_def_inner and _cmd_def_inner.name == "cc":
+                return await self._handle_cc_command(event)
+
             # /goal is safe mid-run for status/pause/clear (inspection and
             # control-plane only — doesn't interrupt the running turn).
             # Setting a new goal text mid-run is rejected with the same
@@ -6641,6 +6651,15 @@ class GatewayRunner:
         _cmd_def = _resolve_cmd(command) if command else None
         canonical = _cmd_def.name if _cmd_def else command
 
+        if _quick_key in getattr(self, "_cc_mode_sessions", set()):
+            if command == "clear":
+                return await self._handle_cc_clear(event)
+            if command in ("stop", "exit", "quit"):
+                self._cc_mode_sessions.discard(_quick_key)
+                return "Claude Code mode ended."
+            if not command:
+                return await self._run_cc_task(event, event.text.strip())
+
         # Expand alias quick commands before built-in dispatch so targets like
         # /model openai/gpt-5.5 --provider openrouter reach the /model handler.
         # Preserve built-in precedence; aliases only need early handling when
@@ -6801,6 +6820,9 @@ class GatewayRunner:
 
         if canonical == "kanban":
             return await self._handle_kanban_command(event)
+
+        if canonical == "cc":
+            return await self._handle_cc_command(event)
 
         if canonical == "retry":
             return await self._handle_retry_command(event)
@@ -9360,6 +9382,99 @@ class GatewayRunner:
             "\n".join(lines),
             getattr(getattr(event, "source", None), "platform", None),
         )
+
+    async def _handle_cc_command(self, event: MessageEvent) -> str:
+        """Run a task via the local Claude Code CLI subscription path."""
+        task = event.get_command_args().strip()
+        session_key = self._session_key_for_source(event.source)
+        if not task:
+            self._cc_mode_sessions.add(session_key)
+            model = os.getenv("HERMES_CC_MODEL", "opus").strip() or "opus"
+            return (
+                f"Claude Code mode enabled for this chat using `{model}`.\n"
+                "Send normal messages to route them through the local `claude` CLI. "
+                "Use `/clear` to clear this Claude Code session or `/stop` to leave Claude Code mode."
+            )
+        return await self._run_cc_task(event, task)
+
+    async def _handle_cc_clear(self, event: MessageEvent) -> str:
+        """Clear the Claude Code CLI resume state for the current gateway session."""
+        session_key = self._session_key_for_source(event.source)
+        self._cc_sessions.pop(session_key, None)
+        return "Claude Code session cleared."
+
+    async def _run_cc_task(self, event: MessageEvent, task: str) -> str:
+        """Execute Claude Code CLI in print mode and return the result."""
+        task = (task or "").strip()
+        if not task:
+            return "Usage: `/cc <task>`"
+
+        session_key = self._session_key_for_source(event.source)
+        model = os.getenv("HERMES_CC_MODEL", "opus").strip() or "opus"
+        timeout_raw = os.getenv("HERMES_CC_TIMEOUT", "300").strip()
+        try:
+            timeout = max(10.0, float(timeout_raw))
+        except ValueError:
+            timeout = 300.0
+
+        cmd = ["claude", "-p", task, "--model", model, "--output-format", "json"]
+        permission_mode = os.getenv("HERMES_CC_PERMISSION_MODE", "").strip()
+        if permission_mode:
+            cmd.extend(["--permission-mode", permission_mode])
+        max_budget = os.getenv("HERMES_CC_MAX_BUDGET_USD", "").strip()
+        if max_budget:
+            cmd.extend(["--max-budget-usd", max_budget])
+        previous_session_id = self._cc_sessions.get(session_key)
+        if previous_session_id:
+            cmd.extend(["--resume", previous_session_id])
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=os.path.expanduser("~"),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except FileNotFoundError:
+            return "Claude Code CLI not found. Install or expose `claude` on PATH for the gateway service."
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return f"Claude Code timed out after {int(timeout)}s."
+        except Exception as exc:
+            logger.warning("Claude Code CLI bridge failed for %s: %s", session_key, exc)
+            return f"Claude Code error: {exc}"
+
+        stdout_text = (stdout or b"").decode("utf-8", errors="replace").strip()
+        stderr_text = (stderr or b"").decode("utf-8", errors="replace").strip()
+
+        if proc.returncode != 0:
+            detail = stderr_text or stdout_text or f"exit code {proc.returncode}"
+            return f"Claude Code failed: {detail[:1800]}"
+
+        response = stdout_text
+        try:
+            payload = json.loads(stdout_text) if stdout_text else {}
+            if isinstance(payload, dict):
+                session_id = payload.get("session_id")
+                if isinstance(session_id, str) and session_id:
+                    self._cc_sessions[session_key] = session_id
+                result = payload.get("result")
+                if isinstance(result, str) and result.strip():
+                    response = result.strip()
+                elif payload:
+                    response = json.dumps(payload, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+        if not response:
+            response = stderr_text or "Claude Code returned no output."
+        if len(response) > 3900:
+            response = response[:3800].rstrip() + "\n\n...[truncated]"
+        return response
 
     async def _handle_model_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /model command — switch model for this session.

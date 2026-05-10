@@ -187,6 +187,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                subcommands=("connect", "disconnect", "status")),
     CommandDef("plugins", "List installed plugins and their status",
                "Tools & Skills", cli_only=True),
+    CommandDef("cc", "Run a task through the local Claude Code CLI subscription",
+               "Tools & Skills", gateway_only=True, args_hint="[task]"),
 
     # Info
     CommandDef("commands", "Browse all commands and skills (paginated)", "Info",
