@@ -657,6 +657,26 @@ def _classify_by_status(
     """Classify based on HTTP status code with message-aware refinement."""
 
     if status_code == 401:
+        # ``token_invalidated`` (OpenAI Codex / ChatGPT OAuth) is permanent
+        # for the current credential — the auth server explicitly revoked
+        # the token, no amount of rotation/refresh will resurrect it.
+        # Classify as auth_permanent so the caller can blacklist this
+        # (provider, model) pair for the rest of the session, instead of
+        # spinning the fallback chain back to the same dead token every
+        # turn (silent usage drain pattern observed 2026-05-19).
+        _is_permanent_token_revocation = (
+            error_code == "token_invalidated"
+            or "token_invalidated" in error_msg
+            or "has been invalidated" in error_msg
+            or "been invalidated" in error_msg
+        )
+        if _is_permanent_token_revocation:
+            return result_fn(
+                FailoverReason.auth_permanent,
+                retryable=False,
+                should_rotate_credential=False,
+                should_fallback=True,
+            )
         # Not retryable on its own — credential pool rotation and
         # provider-specific refresh (Codex, Anthropic, Nous) run before
         # the retryability check in run_agent.py.  If those succeed, the

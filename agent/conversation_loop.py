@@ -2697,6 +2697,25 @@ def run_conversation(
                 ) and not is_context_length_error
 
                 if is_client_error:
+                    # When the current credential has been *permanently*
+                    # revoked (auth_permanent), record (provider, model) so
+                    # the fallback chain skips it for the rest of the
+                    # session.  Stops the silent retry loop where each new
+                    # turn re-activates the same dead OAuth token.
+                    if classified.reason == FailoverReason.auth_permanent:
+                        _perma = getattr(agent, "_permanent_auth_failures", None)
+                        if _perma is None:
+                            _perma = set()
+                            agent._permanent_auth_failures = _perma
+                        _dead_provider = (getattr(agent, "provider", "") or "").strip().lower()
+                        _dead_model = (getattr(agent, "model", "") or "").strip()
+                        if _dead_provider and _dead_model:
+                            _perma.add((_dead_provider, _dead_model))
+                            agent._vprint(
+                                f"{agent.log_prefix}   🔒 Marked {_dead_provider}/{_dead_model} as "
+                                f"permanently auth-failed for this session.",
+                                force=True,
+                            )
                     # Try fallback before aborting — a different provider
                     # may not have the same issue (rate limit, auth, etc.)
                     agent._emit_status(f"⚠️ Non-retryable error (HTTP {status_code}) — trying fallback...")

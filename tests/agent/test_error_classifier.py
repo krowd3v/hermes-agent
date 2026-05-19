@@ -213,6 +213,31 @@ class TestClassifyApiError:
         assert result.retryable is False
         assert result.should_fallback is True
 
+    def test_401_token_invalidated_is_auth_permanent(self):
+        """ChatGPT / Codex revoked OAuth tokens must classify as permanent.
+
+        Without this, the agent's fallback chain keeps re-activating the
+        same dead token every turn and silently drains usage (observed
+        on the production VPS 2026-05-19 — the gpt-5.5 OAuth had been
+        rotated by another client, but each new goal-loop turn reset
+        ``_fallback_index`` and re-tried the chain end-to-end).
+        """
+        e = MockAPIError(
+            "Your authentication token has been invalidated. Please try signing in again.",
+            status_code=401,
+            body={"error": {"code": "token_invalidated",
+                            "message": "Your authentication token has been invalidated."}},
+        )
+        result = classify_api_error(e, provider="openai-codex", model="gpt-5.5")
+        assert result.reason == FailoverReason.auth_permanent
+        assert result.is_auth is True
+        # No credential rotation — the auth server explicitly revoked
+        # the token, rotating would dead-end on the same provider.
+        assert result.should_rotate_credential is False
+        # Fallback to a different provider is still worth trying.
+        assert result.should_fallback is True
+        assert result.retryable is False
+
     def test_403_classified_as_auth(self):
         e = MockAPIError("Forbidden", status_code=403)
         result = classify_api_error(e, provider="anthropic")

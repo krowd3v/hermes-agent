@@ -192,6 +192,50 @@ class TestTryActivateFallback:
             # Second attempt should return False
             assert agent._try_activate_fallback() is False
 
+    def test_skips_permanent_auth_failures(self):
+        """Entries marked auth_permanent earlier in the session must be
+        skipped — without this the fallback chain re-activates the dead
+        OAuth token every turn and silently drains usage."""
+        agent = _make_agent(
+            fallback_model={"provider": "openai-codex", "model": "gpt-5.5"},
+        )
+        agent._fallback_chain = [
+            {"provider": "openai-codex", "model": "gpt-5.5"},
+            {"provider": "openrouter", "model": "anthropic/claude-sonnet-4"},
+        ]
+        agent._fallback_index = 0
+        agent._permanent_auth_failures = {("openai-codex", "gpt-5.5")}
+        mock_client = _mock_resolve(
+            api_key="sk-or-key",
+            base_url="https://openrouter.ai/api/v1",
+        )
+        with patch(
+            "agent.auxiliary_client.resolve_provider_client",
+            return_value=(mock_client, "anthropic/claude-sonnet-4"),
+        ):
+            assert agent._try_activate_fallback() is True
+            # Should have skipped the openai-codex entry and landed on openrouter.
+            assert agent.provider == "openrouter"
+            assert agent.model == "anthropic/claude-sonnet-4"
+
+    def test_returns_false_when_all_remaining_entries_are_dead(self):
+        """If every remaining fallback entry was already auth_permanent
+        for this session, activation must give up (not loop forever)."""
+        agent = _make_agent(
+            fallback_model={"provider": "openai-codex", "model": "gpt-5.5"},
+        )
+        agent._fallback_chain = [
+            {"provider": "openai-codex", "model": "gpt-5.5"},
+            {"provider": "anthropic", "model": "claude-opus-4-7"},
+        ]
+        agent._fallback_index = 0
+        agent._permanent_auth_failures = {
+            ("openai-codex", "gpt-5.5"),
+            ("anthropic", "claude-opus-4-7"),
+        }
+        assert agent._try_activate_fallback() is False
+        assert agent._fallback_activated is False
+
     def test_returns_false_when_no_api_key(self):
         """Fallback should fail gracefully when the API key env var is unset."""
         agent = _make_agent(

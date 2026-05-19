@@ -701,6 +701,18 @@ def try_activate_fallback(agent, reason: "FailoverReason | None" = None) -> bool
     if not fb_provider or not fb_model:
         return agent._try_activate_fallback()  # skip invalid, try next
 
+    # Skip (provider, model) pairs whose token was permanently revoked
+    # earlier in the session (FailoverReason.auth_permanent). Without this
+    # the chain keeps re-activating a dead OAuth token every turn and the
+    # silent retry loop burns usage without ever producing a response.
+    _perma_failed = getattr(agent, "_permanent_auth_failures", None)
+    if _perma_failed and (fb_provider, fb_model) in _perma_failed:
+        logging.warning(
+            "Fallback skip: %s/%s previously failed with token_invalidated this session",
+            fb_provider, fb_model,
+        )
+        return agent._try_activate_fallback()
+
     # Skip entries that resolve to the current (provider, model) — falling
     # back to the same backend that just failed loops the failure. Compare
     # base_url too so two distinct custom_providers entries pointing at the

@@ -411,6 +411,13 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
 
     # --- Anthropic: strip matching provider prefix, dots -> hyphens ---
     if provider in _DOT_TO_HYPHEN_PROVIDERS:
+        # ``claude-cli/`` is the Claude Code CLI's internal namespace; Discord
+        # ``/model`` invocations carry it through verbatim, but Anthropic's
+        # native API rejects the prefixed slug with HTTP 404 (model not found)
+        # and the agent then silently spirals into the fallback chain.  Strip
+        # it before any other normalization.
+        if name.lower().startswith("claude-cli/"):
+            name = name.split("/", 1)[1]
         bare = _strip_matching_provider_prefix(name, provider)
         if "/" in bare:
             return bare
