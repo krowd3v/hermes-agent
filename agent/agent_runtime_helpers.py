@@ -1479,6 +1479,8 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     tools. Used by the concurrent execution path; the sequential path retains
     its own inline invocation for backward-compatible display handling.
     """
+    function_name = agent._internal_tool_name_from_wire(function_name)
+
     # Check plugin hooks for a block directive before executing anything.
     block_message: Optional[str] = None
     if not pre_tool_block_checked:
@@ -1589,6 +1591,7 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
 
     if not tool_name:
         return None
+    tool_name = agent._internal_tool_name_from_wire(tool_name)
 
     def _norm(s: str) -> str:
         return s.lower().replace("-", "_").replace(" ", "_")

@@ -85,7 +85,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
     # ── Parse args + pre-execution bookkeeping ───────────────────────
     parsed_calls = []  # list of (tool_call, function_name, function_args)
     for tool_call in tool_calls:
-        function_name = tool_call.function.name
+        function_name = agent._internal_tool_name_from_wire(tool_call.function.name)
 
         # Reset nudge counters
         if function_name == "memory":
@@ -492,7 +492,7 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
                 messages.append(skip_msg)
             break
 
-        function_name = tool_call.function.name
+        function_name = agent._internal_tool_name_from_wire(tool_call.function.name)
 
         try:
             function_args = json.loads(tool_call.function.arguments)

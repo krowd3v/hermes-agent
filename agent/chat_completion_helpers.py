@@ -651,7 +651,7 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
                 "response_item_id": response_item_id,
                 "type": tool_call.type,
                 "function": {
-                    "name": tool_call.function.name,
+                    "name": agent._internal_tool_name_from_wire(tool_call.function.name),
                     "arguments": tool_call.function.arguments
                 },
             }
